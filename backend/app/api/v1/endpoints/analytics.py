@@ -22,11 +22,10 @@ from app.schemas.analytics import (
 )
 from app.services.forecasting import calculate_time_series_forecast
 from app.services.currency_service import (
-    from_base_currency,
     to_primary_currency,
 )
 from app.services.ledger_service import (
-    calculate_account_balance_base,
+    calculate_account_balance_primary,
     get_monthly_expense_series,
     resolve_cashflow_kind,
 )
@@ -187,8 +186,7 @@ async def get_analytics_summary(
     total_savings_primary = Decimal("0.00")
 
     for s_acc in savings_accs:
-        bal_base = await calculate_account_balance_base(db, current_user.id, s_acc)
-        total_savings_primary += from_base_currency(bal_base, primary_cur, rate)
+        total_savings_primary += await calculate_account_balance_primary(db, current_user, s_acc)
 
     stat_items = []
     for p_id, b in cat_buckets.items():

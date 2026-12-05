@@ -21,7 +21,7 @@ class Transaction(Base):
     currency: Mapped[str] = mapped_column(String(10), default="EUR", nullable=False)
     exchange_rate: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("1.0000"), nullable=False)
 
-    amount_base: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    amount_base: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
 
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
     to_account_id: Mapped[Optional[int]] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True, index=True)

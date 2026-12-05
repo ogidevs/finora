@@ -21,10 +21,10 @@ from app.schemas.assistant import (
     CategoryMoMItem,
     FinancialFacts,
 )
-from app.services.currency_service import from_base_currency, to_primary_currency
+from app.services.currency_service import to_primary_currency
 from app.services.forecasting import calculate_time_series_forecast
 from app.services.ledger_service import (
-    calculate_account_balance_base,
+    calculate_account_balance_primary,
     get_monthly_expense_series,
 )
 
@@ -143,14 +143,13 @@ async def calculate_financial_facts(
         )
     )
     savings_accounts = acc_res.scalars().all()
-    total_savings_base = Decimal("0.00")
+    savings_balance_primary = Decimal("0.00")
 
     for s_acc in savings_accounts:
-        total_savings_base += await calculate_account_balance_base(
-            db, user.id, s_acc
+        savings_balance_primary += await calculate_account_balance_primary(
+            db, user, s_acc
         )
-
-    savings_balance_primary = from_base_currency(total_savings_base, primary_cur, rate)
+    savings_balance_primary = round(savings_balance_primary, 2)
 
     all_cats = set(curr_cat_exp.keys()) | set(prev_cat_exp.keys())
     top_categories: List[CategoryMoMItem] = []

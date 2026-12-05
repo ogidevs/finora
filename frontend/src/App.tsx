@@ -81,7 +81,7 @@ export default function App() {
   const [selectedTxIds, setSelectedTxIds] = useState<Set<number>>(new Set());
 
   const [primaryCurrency, setPrimaryCurrency] = useState<string>('EUR');
-  const [exchangeRate, setExchangeRate] = useState<number>(117.2);
+  const [exchangeRate, setExchangeRate] = useState<number>(1.0);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);

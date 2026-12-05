@@ -622,6 +622,134 @@ def test_edit_account_amount_with_optional_correction():
     assert txs4["transaction_count"] == 2
 
 
+def test_currency_conversion_precision_and_balance_consistency():
+    """Verify RSD -> JPY -> RSD preserves raw transaction values and keeps balances exact."""
+    unique_id = uuid.uuid4().hex[:8]
+    reg_res = client.post("/api/auth/register", json={
+        "username": f"fx_{unique_id}",
+        "email": f"fx_{unique_id}@finance.io",
+        "password": "StrongPassword123!",
+    })
+    assert reg_res.status_code == 201
+    authed = TestClient(app, cookies={"access_token": reg_res.cookies["access_token"]})
+
+    # 1. Set primary currency to RSD at market rate 117.2000
+    set_rsd = authed.put("/api/settings/", json={
+        "primary_currency": "RSD",
+        "exchange_rate": 117.2000,
+    })
+    assert set_rsd.status_code == 200
+    assert set_rsd.json()["primary_currency"] == "RSD"
+
+    # 2. Create two accounts: one with 0 balance and one with 1000 RSD initial balance
+    zero_acc = authed.post("/api/accounts/", json={
+        "name": "Daily RSD",
+        "type": "SPENDING",
+        "initial_balance": 0.00,
+    }).json()
+    funded_acc = authed.post("/api/accounts/", json={
+        "name": "Funded RSD",
+        "type": "SPENDING",
+        "initial_balance": 1000.00,
+    }).json()
+    assert float(funded_acc["current_balance"]) == 1000.00
+
+    # 3. Record 100 RSD expense on each account
+    tx_zero = authed.post("/api/transactions/", json={
+        "type": "EXPENSE",
+        "amount": 100.00,
+        "currency": "RSD",
+        "account_id": zero_acc["id"],
+        "date": "2026-11-10",
+        "note": "Coffee in RSD",
+    })
+    assert tx_zero.status_code == 201
+    tx_zero_data = tx_zero.json()
+    assert float(tx_zero_data["amount"]) == 100.00
+    assert tx_zero_data["currency"] == "RSD"
+    assert float(tx_zero_data["exchange_rate"]) == 117.2000
+    assert float(tx_zero_data["amount_primary"]) == 100.00
+    assert abs(float(tx_zero_data["amount_base"]) - 0.853242) < 1e-6
+
+    tx_funded = authed.post("/api/transactions/", json={
+        "type": "EXPENSE",
+        "amount": 100.00,
+        "currency": "RSD",
+        "account_id": funded_acc["id"],
+        "date": "2026-11-10",
+    })
+    assert tx_funded.status_code == 201
+
+    # Verify account balances are exact in RSD (no 0.38 RSD drift)
+    accs_rsd = {a["id"]: a for a in authed.get("/api/accounts/").json()}
+    assert float(accs_rsd[zero_acc["id"]]["current_balance"]) == -100.00
+    assert float(accs_rsd[funded_acc["id"]]["current_balance"]) == 900.00
+
+    # 4. Switch primary currency to JPY (1 EUR = 165.0000 JPY)
+    set_jpy = authed.put("/api/settings/", json={
+        "primary_currency": "JPY",
+        "exchange_rate": 165.0000,
+    })
+    assert set_jpy.status_code == 200
+    assert set_jpy.json()["primary_currency"] == "JPY"
+
+    expected_100_rsd_in_jpy = round((100.00 / 117.2000) * 165.0000, 2)  # 140.78
+
+    ledger_jpy = authed.get("/api/transactions/?month=11&year=2026").json()
+    assert ledger_jpy["primary_currency"] == "JPY"
+    assert float(ledger_jpy["total_expense_primary"]) == round(expected_100_rsd_in_jpy * 2, 2)
+    for tx_item in ledger_jpy["days"][0]["transactions"]:
+        assert float(tx_item["amount"]) == 100.00
+        assert tx_item["currency"] == "RSD"
+        assert float(tx_item["amount_primary"]) == expected_100_rsd_in_jpy
+
+    analytics_jpy = authed.get("/api/analytics/summary?period=month&month=11&year=2026").json()
+    assert float(analytics_jpy["total_expense_primary"]) == round(expected_100_rsd_in_jpy * 2, 2)
+
+    accs_jpy = {a["id"]: a for a in authed.get("/api/accounts/").json()}
+    assert float(accs_jpy[zero_acc["id"]]["current_balance"]) == -expected_100_rsd_in_jpy
+
+    # 5. Switch back to RSD and confirm zero drift
+    authed.put("/api/settings/", json={
+        "primary_currency": "RSD",
+        "exchange_rate": 117.2000,
+    })
+    accs_back = {a["id"]: a for a in authed.get("/api/accounts/").json()}
+    assert float(accs_back[zero_acc["id"]]["current_balance"]) == -100.00
+    assert float(accs_back[funded_acc["id"]]["current_balance"]) == 900.00
+
+    # 6. Balance correction transaction in RSD must record exact 100.00 RSD
+    corr_res = authed.put(f"/api/accounts/{zero_acc['id']}", json={
+        "current_balance": 0.00,
+        "create_correction_transaction": True,
+    })
+    assert corr_res.status_code == 200
+    assert float(corr_res.json()["current_balance"]) == 0.00
+
+    today = date.today()
+    corr_feed = authed.get(f"/api/transactions/?month={today.month}&year={today.year}").json()
+    corr_txs = [
+        t for d in corr_feed["days"] for t in d["transactions"] if t.get("tag") == "adjustment"
+    ]
+    assert len(corr_txs) == 1
+    assert float(corr_txs[0]["amount"]) == 100.00
+    assert corr_txs[0]["currency"] == "RSD"
+
+    # 7. EUR transactions always normalize exchange_rate to 1.0000
+    eur_tx = authed.post("/api/transactions/", json={
+        "type": "INCOME",
+        "amount": 10.00,
+        "currency": "EUR",
+        "exchange_rate": 120.0000,
+        "account_id": zero_acc["id"],
+        "date": "2026-11-11",
+    })
+    assert eur_tx.status_code == 201
+    assert float(eur_tx.json()["exchange_rate"]) == 1.0000
+    assert float(eur_tx.json()["amount_base"]) == 10.00
+
+
+
 
 
 

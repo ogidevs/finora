@@ -77,17 +77,34 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
+  const getEffectiveRateForCurrency = (cur: string): number => {
+    const upper = (cur || '').toUpperCase().trim();
+    if (upper === 'EUR') return 1.0;
+    if (upper === primaryCurrency.toUpperCase().trim() && defaultExchangeRate > 0) {
+      return defaultExchangeRate;
+    }
+    return getDefaultRate(upper);
+  };
+
   const initialCat = resolveCategorySelection(transactionToEdit?.category_id, categories);
 
   const [type, setType] = useState<'EXPENSE' | 'INCOME' | 'TRANSFER'>(() => transactionToEdit?.type || 'EXPENSE');
   const [date, setDate] = useState<string>(() => transactionToEdit?.date || todayStr);
   const [amount, setAmount] = useState<string>(() => (transactionToEdit ? String(transactionToEdit.amount) : ''));
   const [currency, setCurrency] = useState<string>(() => transactionToEdit?.currency || primaryCurrency);
-  const [exchangeRate, setExchangeRate] = useState<string>(
-    () => String(transactionToEdit?.exchange_rate || getDefaultRate(transactionToEdit?.currency || primaryCurrency))
-  );
+  const [exchangeRate, setExchangeRate] = useState<string>(() => {
+    if (transactionToEdit?.exchange_rate) {
+      return String(transactionToEdit.exchange_rate);
+    }
+    return String(getEffectiveRateForCurrency(transactionToEdit?.currency || primaryCurrency));
+  });
   const [showCustomRate, setShowCustomRate] = useState(
-    () => Boolean(transactionToEdit && transactionToEdit.currency !== primaryCurrency)
+    () =>
+      Boolean(
+        transactionToEdit &&
+        transactionToEdit.currency !== primaryCurrency &&
+        transactionToEdit.currency.toUpperCase() !== 'EUR'
+      )
   );
 
   const [accountId, setAccountId] = useState<number>(() => transactionToEdit?.account_id || accounts[0]?.id || 0);
@@ -136,7 +153,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       if (res.date) setDate(res.date);
       if (res.currency) {
         setCurrency(res.currency);
-        setExchangeRate(String(getDefaultRate(res.currency)));
+        setExchangeRate(String(getEffectiveRateForCurrency(res.currency)));
+        if (res.currency.toUpperCase() === 'EUR') {
+          setShowCustomRate(false);
+        }
       }
       if (res.items_note) setNote(res.items_note);
       if (!tag) setTag('receipt');
@@ -154,7 +174,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setDate(transactionToEdit.date || todayStr);
       setAmount(String(transactionToEdit.amount));
       setCurrency(transactionToEdit.currency);
-      setExchangeRate(String(transactionToEdit.exchange_rate || getDefaultRate(transactionToEdit.currency)));
+      setExchangeRate(
+        String(transactionToEdit.exchange_rate || getEffectiveRateForCurrency(transactionToEdit.currency))
+      );
       setAccountId(transactionToEdit.account_id);
       if (transactionToEdit.to_account_id) {
         setToAccountId(transactionToEdit.to_account_id);
@@ -164,14 +186,20 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setSubcategoryId(catRes.subId);
       setNote(transactionToEdit.note || '');
       setTag(transactionToEdit.tag || '');
-      if (transactionToEdit.currency !== primaryCurrency) {
+      if (
+        transactionToEdit.currency !== primaryCurrency &&
+        transactionToEdit.currency.toUpperCase() !== 'EUR'
+      ) {
         setShowCustomRate(true);
+      } else {
+        setShowCustomRate(false);
       }
     }
   }, [transactionToEdit, categories, primaryCurrency, defaultExchangeRate, todayStr]);
 
   const numAmount = parseFloat(amount) || 0;
-  const rateNum = parseFloat(exchangeRate) || undefined;
+  const isEurCurrency = currency.toUpperCase() === 'EUR';
+  const rateNum = isEurCurrency ? 1.0 : (parseFloat(exchangeRate) || undefined);
   const convertedCounterAmount = convertToPrimary(
     numAmount,
     currency,
@@ -349,7 +377,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 onChange={(e) => {
                   const newCur = e.target.value;
                   setCurrency(newCur);
-                  setExchangeRate(String(getDefaultRate(newCur)));
+                  setExchangeRate(String(getEffectiveRateForCurrency(newCur)));
+                  if (newCur.toUpperCase() === 'EUR') {
+                    setShowCustomRate(false);
+                  }
                 }}
                 className="px-2.5 py-1 bg-[#0E1119] border border-white/[0.08] rounded-lg text-xs font-semibold text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
               >
@@ -384,19 +415,25 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     )}
                   </span>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomRate(!showCustomRate)}
-                    className="text-[11px] text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Coins className="w-3 h-3" />
-                    {showCustomRate ? 'Hide Rate' : 'Adjust Rate'}
-                  </button>
+                  {isEurCurrency ? (
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      1 EUR = {defaultExchangeRate} {primaryCurrency}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomRate(!showCustomRate)}
+                      className="text-[11px] text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Coins className="w-3 h-3" />
+                      {showCustomRate ? 'Hide Rate' : 'Adjust Rate'}
+                    </button>
+                  )}
                 </div>
 
-                {showCustomRate && (
+                {!isEurCurrency && showCustomRate && (
                   <div className="p-2.5 rounded-xl bg-[#0E1119] border border-white/[0.08] flex items-center gap-2 text-xs">
-                    <span className="text-slate-400 whitespace-nowrap font-medium">Rate ({currency}):</span>
+                    <span className="text-slate-400 whitespace-nowrap font-medium">1 EUR =</span>
                     <input
                       type="number"
                       step="0.0001"
@@ -405,6 +442,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       onChange={(e) => setExchangeRate(e.target.value)}
                       className="w-full px-2.5 py-1 bg-[#141824] border border-white/[0.08] rounded-lg text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
                     />
+                    <span className="text-slate-300 whitespace-nowrap font-semibold">{currency}</span>
                   </div>
                 )}
               </div>

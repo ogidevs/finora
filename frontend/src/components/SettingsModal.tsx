@@ -31,7 +31,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'currency',
   initialPrimaryCurrency = 'EUR',
-  initialExchangeRate = 117.2,
+  initialExchangeRate = 1.0,
   initialAccounts = [],
   initialCategories = [],
   onClose,
@@ -46,7 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [activeTab, setActiveTab] = useState<'currency' | 'accounts' | 'categories' | 'data'>(initialTab);
   const [primaryCurrency, setPrimaryCurrency] = useState<string>(initialPrimaryCurrency);
   const [exchangeRate, setExchangeRate] = useState<string>(
-    initialExchangeRate ? String(initialExchangeRate) : '117.2000'
+    initialExchangeRate ? String(initialExchangeRate) : '1.0000'
   );
   const [savingCurrency, setSavingCurrency] = useState(false);
   const [currencySuccess, setCurrencySuccess] = useState(false);

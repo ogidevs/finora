@@ -150,7 +150,7 @@ def to_base_currency(
     rate_val = resolve_rate(currency, exchange_rate)
     if rate_val <= 0:
         return amount
-    return round(amount / rate_val, 4)
+    return round(amount / rate_val, 6)
 
 
 def from_base_currency(

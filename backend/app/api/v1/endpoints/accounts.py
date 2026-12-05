@@ -11,7 +11,7 @@ from app.models.enums import TransactionType
 from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountOut, AccountUpdate
 from app.services.currency_service import from_base_currency, to_base_currency
-from app.services.ledger_service import calculate_account_balance_base
+from app.services.ledger_service import calculate_account_balance_primary
 from app.services.seeder import cleanup_duplicate_defaults, seed_user_defaults
 
 router = APIRouter()
@@ -44,10 +44,7 @@ async def list_accounts(current_user: CurrentUserDep, db: SessionDep) -> List[Ac
 
     out_list: List[AccountOut] = []
     for acc in accounts:
-        base_balance = await calculate_account_balance_base(db, current_user.id, acc)
-        primary_balance = from_base_currency(
-            base_balance, current_user.primary_currency, current_user.exchange_rate
-        )
+        primary_balance = await calculate_account_balance_primary(db, current_user, acc)
         primary_initial = from_base_currency(
             Decimal(str(acc.initial_balance)),
             current_user.primary_currency,
@@ -137,7 +134,7 @@ async def update_account(
             detail="Account not found.",
         )
 
-    current_base_balance = await calculate_account_balance_base(db, current_user.id, acc)
+    current_primary_balance = await calculate_account_balance_primary(db, current_user, acc)
 
     if acc_in.name is not None:
         acc.name = acc_in.name.strip()
@@ -149,17 +146,20 @@ async def update_account(
         acc.icon = acc_in.icon
 
     if acc_in.current_balance is not None:
-        desired_base_balance = to_base_currency(
-            acc_in.current_balance, current_user.primary_currency, current_user.exchange_rate
-        )
-        diff_base = desired_base_balance - current_base_balance
+        diff_primary = round(acc_in.current_balance - current_primary_balance, 2)
 
-        if abs(diff_base) > Decimal("0.0001"):
+        if abs(diff_primary) >= Decimal("0.01"):
+            diff_base = to_base_currency(
+                diff_primary, current_user.primary_currency, current_user.exchange_rate
+            )
             if acc_in.create_correction_transaction:
-                tx_type = TransactionType.INCOME if diff_base > 0 else TransactionType.EXPENSE
+                tx_type = TransactionType.INCOME if diff_primary > 0 else TransactionType.EXPENSE
+                abs_diff_primary = abs(diff_primary)
                 abs_diff_base = abs(diff_base)
-                abs_diff_primary = from_base_currency(
-                    abs_diff_base, current_user.primary_currency, current_user.exchange_rate
+                tx_rate = (
+                    Decimal("1.0000")
+                    if current_user.primary_currency.upper() == "EUR"
+                    else current_user.exchange_rate
                 )
 
                 correction_tx = Transaction(
@@ -168,7 +168,7 @@ async def update_account(
                     type=tx_type,
                     amount=abs_diff_primary,
                     currency=current_user.primary_currency,
-                    exchange_rate=current_user.exchange_rate,
+                    exchange_rate=tx_rate,
                     amount_base=abs_diff_base,
                     date=dt.date.today(),
                     note=f"Balance adjustment for {acc.name}",
@@ -186,10 +186,7 @@ async def update_account(
     await db.commit()
     await db.refresh(acc)
 
-    final_base_balance = await calculate_account_balance_base(db, current_user.id, acc)
-    primary_balance = from_base_currency(
-        final_base_balance, current_user.primary_currency, current_user.exchange_rate
-    )
+    primary_balance = await calculate_account_balance_primary(db, current_user, acc)
     primary_initial = from_base_currency(
         Decimal(str(acc.initial_balance)),
         current_user.primary_currency,

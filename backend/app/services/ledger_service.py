@@ -4,7 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -13,7 +13,11 @@ from app.models.enums import AccountType, SavingsTransferDirection, TransactionT
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.transaction import TransactionOut
-from app.services.currency_service import to_primary_currency
+from app.services.currency_service import (
+    from_base_currency,
+    resolve_rate,
+    to_primary_currency,
+)
 
 
 async def calculate_account_balance_base(
@@ -21,49 +25,87 @@ async def calculate_account_balance_base(
     user_id: int,
     account: Account,
 ) -> Decimal:
-    inc_res = await db.execute(
-        select(func.coalesce(func.sum(Transaction.amount_base), 0)).where(
+    res = await db.execute(
+        select(
+            Transaction.type,
+            Transaction.account_id,
+            Transaction.to_account_id,
+            Transaction.amount,
+            Transaction.currency,
+            Transaction.exchange_rate,
+        ).where(
             Transaction.user_id == user_id,
-            Transaction.account_id == account.id,
-            Transaction.type == TransactionType.INCOME,
+            or_(
+                Transaction.account_id == account.id,
+                Transaction.to_account_id == account.id,
+            ),
         )
     )
-    income_sum = Decimal(str(inc_res.scalar() or 0))
+    balance_base = Decimal(str(account.initial_balance))
+    for tx_type, acc_id, to_acc_id, amount, currency, exchange_rate in res.all():
+        rate_val = resolve_rate(currency, Decimal(str(exchange_rate)) if exchange_rate is not None else None)
+        amt_base = Decimal(str(amount)) / rate_val if rate_val > 0 else Decimal(str(amount))
+        if tx_type == TransactionType.INCOME and acc_id == account.id:
+            balance_base += amt_base
+        elif tx_type == TransactionType.EXPENSE and acc_id == account.id:
+            balance_base -= amt_base
+        elif tx_type == TransactionType.TRANSFER:
+            if acc_id == account.id:
+                balance_base -= amt_base
+            if to_acc_id == account.id:
+                balance_base += amt_base
+    return balance_base
 
-    exp_res = await db.execute(
-        select(func.coalesce(func.sum(Transaction.amount_base), 0)).where(
-            Transaction.user_id == user_id,
-            Transaction.account_id == account.id,
-            Transaction.type == TransactionType.EXPENSE,
+
+async def calculate_account_balance_primary(
+    db: AsyncSession,
+    user: User,
+    account: Account,
+) -> Decimal:
+    primary_cur = user.primary_currency
+    user_rate = user.exchange_rate
+    balance_primary = from_base_currency(
+        Decimal(str(account.initial_balance)),
+        primary_cur,
+        user_rate,
+    )
+
+    res = await db.execute(
+        select(
+            Transaction.type,
+            Transaction.account_id,
+            Transaction.to_account_id,
+            Transaction.amount,
+            Transaction.currency,
+            Transaction.exchange_rate,
+        ).where(
+            Transaction.user_id == user.id,
+            or_(
+                Transaction.account_id == account.id,
+                Transaction.to_account_id == account.id,
+            ),
         )
     )
-    expense_sum = Decimal(str(exp_res.scalar() or 0))
-
-    trans_out_res = await db.execute(
-        select(func.coalesce(func.sum(Transaction.amount_base), 0)).where(
-            Transaction.user_id == user_id,
-            Transaction.account_id == account.id,
-            Transaction.type == TransactionType.TRANSFER,
+    for tx_type, acc_id, to_acc_id, amount, currency, exchange_rate in res.all():
+        tx_rate = Decimal(str(exchange_rate)) if exchange_rate is not None else None
+        amt_primary = to_primary_currency(
+            Decimal(str(amount)),
+            currency,
+            primary_cur,
+            tx_rate,
+            user_rate,
         )
-    )
-    transfer_out_sum = Decimal(str(trans_out_res.scalar() or 0))
+        if tx_type == TransactionType.INCOME and acc_id == account.id:
+            balance_primary += amt_primary
+        elif tx_type == TransactionType.EXPENSE and acc_id == account.id:
+            balance_primary -= amt_primary
+        elif tx_type == TransactionType.TRANSFER:
+            if acc_id == account.id:
+                balance_primary -= amt_primary
+            if to_acc_id == account.id:
+                balance_primary += amt_primary
 
-    trans_in_res = await db.execute(
-        select(func.coalesce(func.sum(Transaction.amount_base), 0)).where(
-            Transaction.user_id == user_id,
-            Transaction.to_account_id == account.id,
-            Transaction.type == TransactionType.TRANSFER,
-        )
-    )
-    transfer_in_sum = Decimal(str(trans_in_res.scalar() or 0))
-
-    return (
-        Decimal(str(account.initial_balance))
-        + income_sum
-        - expense_sum
-        - transfer_out_sum
-        + transfer_in_sum
-    )
+    return round(balance_primary, 2)
 
 
 def classify_savings_transfer(

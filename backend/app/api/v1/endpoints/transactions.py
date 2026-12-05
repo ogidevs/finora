@@ -256,7 +256,9 @@ async def create_transaction(
             )
 
     curr = tx_in.currency.upper()
-    if tx_in.exchange_rate and tx_in.exchange_rate > 0:
+    if curr == "EUR":
+        rate = Decimal("1.0000")
+    elif tx_in.exchange_rate and tx_in.exchange_rate > 0:
         rate = tx_in.exchange_rate
     elif curr == current_user.primary_currency:
         rate = current_user.exchange_rate
@@ -622,7 +624,9 @@ async def import_transactions(
 
             raw_rate = norm_row.get("exchange_rate")
             rate = None
-            if raw_rate:
+            if raw_curr == "EUR":
+                rate = Decimal("1.0000")
+            elif raw_rate:
                 try:
                     r_val = Decimal(str(raw_rate))
                     if r_val > 0:
@@ -851,7 +855,9 @@ async def update_transaction(
     if tx_in.currency is not None:
         tx.currency = tx_in.currency.upper()
 
-    if tx_in.exchange_rate is not None:
+    if tx.currency == "EUR":
+        tx.exchange_rate = Decimal("1.0000")
+    elif tx_in.exchange_rate is not None:
         tx.exchange_rate = tx_in.exchange_rate
     elif not tx.exchange_rate or tx_in.currency is not None:
         tx.exchange_rate = (
